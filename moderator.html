@@ -38,89 +38,6 @@
 })();
 </script>
 <meta name="robots" content="noindex,nofollow">
-<script>
-/* Verifikasi dua langkah (TOTP) untuk staf.
-   Ubah ke false HANYA sementara bila TOTP belum diaktifkan di Supabase (lihat catatan di bawah). */
-window.NT_MFA_REQUIRED = true;
-(function () {
-  function esc(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
-
-  // Dialog kode 6 digit. verify(code) -> Promise<string|null>; string = pesan error, null = sukses.
-  function dialog(title, html, okText, verify) {
-    return new Promise(function (resolve) {
-      var ov = document.createElement('div');
-      ov.className = 'mod-ov'; ov.style.zIndex = '400';
-      ov.innerHTML = '<div class="mod-dlg" role="dialog" aria-modal="true"><h3>' + esc(title) + '</h3>' + html +
-        '<input id="ntMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" aria-label="Kode 6 digit" style="width:100%;margin-top:10px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font:600 20px var(--font-mono,monospace);letter-spacing:.35em;text-align:center">' +
-        '<div id="ntMfaErr" style="color:var(--red,#ff657a);font-size:13px;min-height:18px;margin-top:6px" role="status"></div>' +
-        '<div class="mod-act"><button type="button" class="btn" id="ntMfaNo">Batal</button><button type="button" class="btn teal" id="ntMfaYes">' + esc(okText) + '</button></div></div>';
-      document.body.appendChild(ov);
-      var inp = ov.querySelector('#ntMfaCode'), err = ov.querySelector('#ntMfaErr'),
-          yes = ov.querySelector('#ntMfaYes'), no = ov.querySelector('#ntMfaNo');
-      function submit() {
-        var code = inp.value.replace(/\D/g, '');
-        if (code.length !== 6) { err.textContent = 'Masukkan 6 digit kode.'; return; }
-        yes.disabled = true; err.textContent = 'Memeriksa...';
-        verify(code).then(function (msg) {
-          if (msg) { err.textContent = msg; yes.disabled = false; inp.select(); }
-          else { ov.remove(); resolve(true); }
-        });
-      }
-      yes.onclick = submit;
-      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
-      no.onclick = function () { ov.remove(); resolve(false); };
-      inp.focus();
-    });
-  }
-
-  function challenge(factorId) {
-    return dialog('Verifikasi dua langkah',
-      '<p class="mod-sub">Masukkan kode 6 digit dari aplikasi authenticator Anda.</p>', 'Verifikasi',
-      async function (code) {
-        var r = await supabaseClient.auth.mfa.challengeAndVerify({ factorId: factorId, code: code });
-        return r.error ? 'Kode salah atau kedaluwarsa. Coba lagi.' : null;
-      });
-  }
-
-  async function enroll() {
-    var r = await supabaseClient.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'neothrone-' + Date.now() });
-    if (r.error) throw r.error;
-    var f = r.data;
-    var ok = await dialog('Aktifkan verifikasi dua langkah',
-      '<p class="mod-sub">Scan QR ini dengan Google Authenticator atau Authy, lalu masukkan kode 6 digit.</p>' +
-      '<div style="background:#fff;padding:10px;border-radius:10px;display:grid;place-items:center"><img alt="QR TOTP" width="180" height="180" src="' + esc(f.totp.qr_code) + '"></div>' +
-      '<p class="mod-sub" style="margin-top:10px">Tidak bisa scan? Kunci manual: <b style="font-family:monospace;word-break:break-all">' + esc(f.totp.secret) + '</b></p>',
-      'Aktifkan',
-      async function (code) {
-        var v = await supabaseClient.auth.mfa.challengeAndVerify({ factorId: f.id, code: code });
-        return v.error ? 'Kode salah. Pastikan jam perangkat akurat, lalu coba lagi.' : null;
-      });
-    if (!ok) { try { await supabaseClient.auth.mfa.unenroll({ factorId: f.id }); } catch (e) {} }
-    return ok;
-  }
-
-  // true = boleh masuk. Dipanggil setelah login password dan saat sesi lama dipulihkan.
-  window.ntMfaGate = async function () {
-    if (!window.NT_MFA_REQUIRED) return true;
-    try {
-      var a = await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
-      if (a.error) throw a.error;
-      if (a.data.currentLevel === 'aal2') return true;
-      var l = await supabaseClient.auth.mfa.listFactors();
-      if (l.error) throw l.error;
-      var t = (l.data && l.data.totp) || [];
-      var ok = t.length ? await challenge(t[0].id) : await enroll();
-      if (!ok) { await supabaseClient.auth.signOut(); return false; }
-      return true;
-    } catch (e) {
-      alert('Verifikasi dua langkah gagal: ' + (e && e.message ? e.message : e) +
-            '\nPastikan MFA (TOTP) aktif di Supabase: Authentication > Sign In / Providers > Multi-Factor.');
-      try { await supabaseClient.auth.signOut(); } catch (_) {}
-      return false;
-    }
-  };
-})();
-</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Moderator Console | NEOTHRONE</title>
 
@@ -818,7 +735,6 @@ loginForm.addEventListener('submit', async (event) => {
     return;
   }
 
-  if (!(await ntMfaGate())) { loginError.textContent = 'Verifikasi dua langkah dibatalkan.'; return; }
   await enterAdmin();
   loginError.textContent = '';
 });
@@ -1115,7 +1031,7 @@ async function enterAdmin(){
   const { data: { session } } = await supabaseClient.auth.getSession();
   if (!session) return;
   const { data: ok } = await supabaseClient.rpc('is_kingtherious_admin');
-  if (ok === true) { if (await ntMfaGate()) await enterAdmin(); }
+  if (ok === true) await enterAdmin();
   else await supabaseClient.auth.signOut();
 })();
 
