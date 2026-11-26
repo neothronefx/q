@@ -2,6 +2,125 @@
 <html lang="id">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com data:; img-src 'self' data: blob: https://cyxilywoxwixpnnkdyhk.supabase.co; connect-src https://cyxilywoxwixpnnkdyhk.supabase.co wss://cyxilywoxwixpnnkdyhk.supabase.co; object-src 'none'; base-uri 'none'; form-action 'self'">
+<style id="nt-antiframe">html{display:none!important}</style>
+<script>
+/* Anti-clickjacking: halaman ini tidak boleh dibuka di dalam iframe situs lain */
+(function () {
+  if (window.top === window.self) { var s = document.getElementById('nt-antiframe'); if (s) s.remove(); }
+  else { try { window.top.location = window.self.location.href; } catch (e) {} }
+})();
+/* Blokir tautan berbahaya (javascript:, data:, vbscript:) di semua <a href> */
+(function () {
+  var BAD = /^(javascript|data|vbscript):/i;
+  function bad(a) { return BAD.test((a.getAttribute('href') || '').replace(/[\u0000-\u0020]/g, '')); }
+  function clean(root) {
+    if (!root || !root.querySelectorAll) return;
+    var list = [].slice.call(root.querySelectorAll('a[href]'));
+    if (root.matches && root.matches('a[href]')) list.push(root);
+    list.forEach(function (a) { if (bad(a)) a.removeAttribute('href'); });
+  }
+  document.addEventListener('DOMContentLoaded', function () {
+    clean(document);
+    new MutationObserver(function (ms) {
+      ms.forEach(function (m) {
+        if (m.type === 'attributes') clean(m.target);
+        m.addedNodes.forEach(function (n) { if (n.nodeType === 1) clean(n); });
+      });
+    }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['href'] });
+  });
+  ['click', 'auxclick'].forEach(function (ev) {
+    document.addEventListener(ev, function (e) {
+      var a = e.target.closest && e.target.closest('a[href]');
+      if (a && bad(a)) { e.preventDefault(); e.stopImmediatePropagation(); }
+    }, true);
+  });
+})();
+</script>
+<meta name="robots" content="noindex,nofollow">
+<script>
+/* Verifikasi dua langkah (TOTP) untuk staf.
+   Ubah ke false HANYA sementara bila TOTP belum diaktifkan di Supabase (lihat catatan di bawah). */
+window.NT_MFA_REQUIRED = true;
+(function () {
+  function esc(t) { return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
+
+  // Dialog kode 6 digit. verify(code) -> Promise<string|null>; string = pesan error, null = sukses.
+  function dialog(title, html, okText, verify) {
+    return new Promise(function (resolve) {
+      var ov = document.createElement('div');
+      ov.className = 'mod-ov'; ov.style.zIndex = '400';
+      ov.innerHTML = '<div class="mod-dlg" role="dialog" aria-modal="true"><h3>' + esc(title) + '</h3>' + html +
+        '<input id="ntMfaCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" aria-label="Kode 6 digit" style="width:100%;margin-top:10px;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--input);color:var(--text);font:600 20px var(--font-mono,monospace);letter-spacing:.35em;text-align:center">' +
+        '<div id="ntMfaErr" style="color:var(--red,#ff657a);font-size:13px;min-height:18px;margin-top:6px" role="status"></div>' +
+        '<div class="mod-act"><button type="button" class="btn" id="ntMfaNo">Batal</button><button type="button" class="btn teal" id="ntMfaYes">' + esc(okText) + '</button></div></div>';
+      document.body.appendChild(ov);
+      var inp = ov.querySelector('#ntMfaCode'), err = ov.querySelector('#ntMfaErr'),
+          yes = ov.querySelector('#ntMfaYes'), no = ov.querySelector('#ntMfaNo');
+      function submit() {
+        var code = inp.value.replace(/\D/g, '');
+        if (code.length !== 6) { err.textContent = 'Masukkan 6 digit kode.'; return; }
+        yes.disabled = true; err.textContent = 'Memeriksa...';
+        verify(code).then(function (msg) {
+          if (msg) { err.textContent = msg; yes.disabled = false; inp.select(); }
+          else { ov.remove(); resolve(true); }
+        });
+      }
+      yes.onclick = submit;
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') submit(); });
+      no.onclick = function () { ov.remove(); resolve(false); };
+      inp.focus();
+    });
+  }
+
+  function challenge(factorId) {
+    return dialog('Verifikasi dua langkah',
+      '<p class="mod-sub">Masukkan kode 6 digit dari aplikasi authenticator Anda.</p>', 'Verifikasi',
+      async function (code) {
+        var r = await supabaseClient.auth.mfa.challengeAndVerify({ factorId: factorId, code: code });
+        return r.error ? 'Kode salah atau kedaluwarsa. Coba lagi.' : null;
+      });
+  }
+
+  async function enroll() {
+    var r = await supabaseClient.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'neothrone-' + Date.now() });
+    if (r.error) throw r.error;
+    var f = r.data;
+    var ok = await dialog('Aktifkan verifikasi dua langkah',
+      '<p class="mod-sub">Scan QR ini dengan Google Authenticator atau Authy, lalu masukkan kode 6 digit.</p>' +
+      '<div style="background:#fff;padding:10px;border-radius:10px;display:grid;place-items:center"><img alt="QR TOTP" width="180" height="180" src="' + esc(f.totp.qr_code) + '"></div>' +
+      '<p class="mod-sub" style="margin-top:10px">Tidak bisa scan? Kunci manual: <b style="font-family:monospace;word-break:break-all">' + esc(f.totp.secret) + '</b></p>',
+      'Aktifkan',
+      async function (code) {
+        var v = await supabaseClient.auth.mfa.challengeAndVerify({ factorId: f.id, code: code });
+        return v.error ? 'Kode salah. Pastikan jam perangkat akurat, lalu coba lagi.' : null;
+      });
+    if (!ok) { try { await supabaseClient.auth.mfa.unenroll({ factorId: f.id }); } catch (e) {} }
+    return ok;
+  }
+
+  // true = boleh masuk. Dipanggil setelah login password dan saat sesi lama dipulihkan.
+  window.ntMfaGate = async function () {
+    if (!window.NT_MFA_REQUIRED) return true;
+    try {
+      var a = await supabaseClient.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (a.error) throw a.error;
+      if (a.data.currentLevel === 'aal2') return true;
+      var l = await supabaseClient.auth.mfa.listFactors();
+      if (l.error) throw l.error;
+      var t = (l.data && l.data.totp) || [];
+      var ok = t.length ? await challenge(t[0].id) : await enroll();
+      if (!ok) { await supabaseClient.auth.signOut(); return false; }
+      return true;
+    } catch (e) {
+      alert('Verifikasi dua langkah gagal: ' + (e && e.message ? e.message : e) +
+            '\nPastikan MFA (TOTP) aktif di Supabase: Authentication > Sign In / Providers > Multi-Factor.');
+      try { await supabaseClient.auth.signOut(); } catch (_) {}
+      return false;
+    }
+  };
+})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin Console | NEOTHRONE</title>
 
@@ -202,6 +321,47 @@ tr.cens-row td{opacity:.55}
 .chat-bub small{display:block;color:var(--muted,#8fa0b8);font-size:11px;margin-bottom:2px}
 .chat2-form{display:grid;gap:8px;margin-top:8px}
 </style>
+
+<style id="nt-sidebar">
+/* ===== Sidebar ikon kecil, melebar saat di-hover (neothrone) ===== */
+.sidebar .ico{width:20px;flex:none;text-align:center;color:var(--cyan)}
+.side-pin{display:none}
+.side-bottom .btn{display:flex;align-items:center;gap:11px}
+@media(min-width:761px){
+  :root{--sw-min:72px;--sw-max:250px}
+  .sidebar{width:var(--sw-min);padding:18px 12px;overflow-x:hidden;overflow-y:auto;z-index:80;scrollbar-width:none;
+    transition:width .22s cubic-bezier(.4,0,.2,1),box-shadow .22s}
+  .sidebar::-webkit-scrollbar{display:none}
+  .main{margin-left:var(--sw-min)}
+  .sidebar:is(:hover,:has(:focus-visible)),body.side-pinned .sidebar{width:var(--sw-max)}
+  .sidebar:is(:hover,:has(:focus-visible)){box-shadow:0 0 0 1px var(--line),22px 0 48px rgba(0,0,0,.30)}
+  body.side-pinned .main{margin-left:var(--sw-max)}
+  body.side-pinned .sidebar{box-shadow:none}
+
+  .sidebar .side-head{padding:4px 0 16px 6px;gap:12px;flex:none}
+  .sidebar .side-head>div{white-space:nowrap;opacity:0;transition:opacity .15s}
+  .sidebar .side-head .brand-mark{flex:none}
+  .side-pin{display:grid;place-items:center;flex:none;margin-left:auto;width:28px;height:28px;border-radius:8px;
+    border:1px solid transparent;background:transparent;color:var(--muted);opacity:0;pointer-events:none;transition:opacity .15s,background .15s}
+  .side-pin:hover{background:color-mix(in srgb,var(--accent) 12%,transparent);color:var(--accent-text)}
+  .side-pin svg{width:16px;height:16px;transition:transform .2s}
+  body.side-pinned .side-pin{color:var(--accent-text);border-color:var(--border-strong)}
+  body.side-pinned .side-pin svg{transform:rotate(45deg)}
+
+  .sidebar .nav-label{font-size:0;height:1px;padding:0;margin:8px 12px;background:var(--line);overflow:hidden;transition:margin .2s}
+  .sidebar .side-nav button,.side-bottom .btn{overflow:hidden;white-space:nowrap;padding:12px}
+  .sidebar .lbl{opacity:0;transition:opacity .15s}
+  .side-bottom{padding-top:12px}
+
+  .sidebar:is(:hover,:has(:focus-visible)) .lbl,body.side-pinned .sidebar .lbl,
+  .sidebar:is(:hover,:has(:focus-visible)) .side-head>div,body.side-pinned .sidebar .side-head>div,
+  .sidebar:is(:hover,:has(:focus-visible)) .side-pin,body.side-pinned .sidebar .side-pin{opacity:1}
+  .sidebar:is(:hover,:has(:focus-visible)) .side-pin,body.side-pinned .sidebar .side-pin{pointer-events:auto}
+  .sidebar:is(:hover,:has(:focus-visible)) .nav-label,body.side-pinned .sidebar .nav-label{
+    font-size:10px;height:auto;padding:0 10px;margin:4px 0;background:none;overflow:visible}
+}
+@media(prefers-reduced-motion:reduce){.sidebar,.sidebar .lbl,.sidebar .side-head>div{transition:none!important}}
+</style>
 </head>
 <body>
 <section class="login-wrap" id="loginView">
@@ -230,41 +390,42 @@ tr.cens-row td{opacity:.55}
     <div class="side-head">
       <span class="brand-mark" aria-hidden="true"><svg viewBox="97 -26 482 752" role="img" aria-label="NEOTHRONE" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M137,170 L243,170 L434,373 L434,262 L539,340 L539,547 L434,547 L243,345 L243,427 L137,370 Z"/><g fill="#98E81F"><path d="M482,122 V22 a8,8 0 0 1 16,0 V122 Z"/><path d="M442,112 a16,16 0 0 1 16,-16 H522 a16,16 0 0 1 16,16 V325 L442,254 Z"/></g><g fill="#E63B38"><path d="M178,590 V678 a8,8 0 0 0 16,0 V590 Z"/><path d="M138,384.5 L234,436.2 V588 a16,16 0 0 1 -16,16 H154 a16,16 0 0 1 -16,-16 Z"/></g></svg></span>
       <div><div class="brand">NEOTHRONE</div><div class="sub">ADMIN CONSOLE</div></div>
+      <button type="button" class="side-pin" id="sidePin" aria-label="Sematkan menu agar tetap lebar" aria-pressed="false" title="Sematkan menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5"/><path d="M9 3h6l-1 6 3 3v2H7v-2l3-3z"/></svg></button>
     </div>
     <div>
       <div class="nav-label">OVERVIEW</div>
       <nav class="side-nav">
-        <button class="active" data-page="overview"><span class="ico">▦</span> Dashboard</button>
-        <button data-page="trade-entries"><span class="ico">📊</span> Statistik Entry Posisi</button>
-        <button data-page="analytics"><span class="ico">▥</span> Statistik Pengguna</button>
+        <button class="active" data-page="overview"><span class="ico">▦</span><span class="lbl">Dashboard</span></button>
+        <button data-page="trade-entries"><span class="ico">📊</span><span class="lbl">Statistik Entry Posisi</span></button>
+        <button data-page="analytics"><span class="ico">▥</span><span class="lbl">Statistik Pengguna</span></button>
       </nav>
     </div>
     <div><div class="nav-label">LICENSE & CLIENT</div><nav class="side-nav">
-      <button data-page="licenses"><span class="ico">◇</span> Akun MT5</button>
-      <button data-page="ib"><span class="ico">✓</span> Verifikasi IB</button>
-      <button data-page="history"><span class="ico">◷</span> Riwayat Lisensi</button>
+      <button data-page="licenses"><span class="ico">◇</span><span class="lbl">Akun MT5</span></button>
+      <button data-page="ib"><span class="ico">✓</span><span class="lbl">Verifikasi IB</span></button>
+      <button data-page="history"><span class="ico">◷</span><span class="lbl">Riwayat Lisensi</span></button>
       <!-- Menu Konfirmasi User Auth (Diletakkan di bawah Riwayat Lisensi) -->
-      <button data-page="auth-users"><span class="ico">👤</span> Konfirmasi User Auth</button>
-      <button data-page="visitor-history"><span class="ico">👁</span> Riwayat Pengunjung</button>
+      <button data-page="auth-users"><span class="ico">👤</span><span class="lbl">Konfirmasi User Auth</span></button>
+      <button data-page="visitor-history"><span class="ico">👁</span><span class="lbl">Riwayat Pengunjung</span></button>
     </nav></div>
     <div><div class="nav-label">EA MANAGEMENT</div><nav class="side-nav">
-      <button data-page="ea-manage"><span class="ico">◈</span> Management EA</button>
+      <button data-page="ea-manage"><span class="ico">◈</span><span class="lbl">Management EA</span></button>
     </nav></div>
     <div><div class="nav-label">WEBSITE CONTENT</div><nav class="side-nav">
-      <button data-page="cms"><span class="ico">▤</span> Landing Page CMS</button>
-      <button data-page="models"><span class="ico">✳</span> Model AI & Pengumuman</button>
-      <button data-page="faq"><span class="ico">?</span> FAQ & Panduan</button>
+      <button data-page="cms"><span class="ico">▤</span><span class="lbl">Landing Page CMS</span></button>
+      <button data-page="models"><span class="ico">✳</span><span class="lbl">Model AI & Pengumuman</span></button>
+      <button data-page="faq"><span class="ico">?</span><span class="lbl">FAQ & Panduan</span></button>
     </nav></div>
     <div><div class="nav-label">KOMUNIKASI</div><nav class="side-nav">
-      <button data-page="broadcast"><span class="ico">✉</span> Broadcast Pesan</button>
-      <button data-page="chat"><span class="ico">✎</span> Chat</button>
-      <button data-page="social"><span class="ico">☍</span> Sosial</button>
+      <button data-page="broadcast"><span class="ico">✉</span><span class="lbl">Broadcast Pesan</span></button>
+      <button data-page="chat"><span class="ico">✎</span><span class="lbl">Chat</span></button>
+      <button data-page="social"><span class="ico">☍</span><span class="lbl">Sosial</span></button>
     </nav></div>
     <div><div class="nav-label">SYSTEM</div><nav class="side-nav">
-      <button data-page="settings"><span class="ico">⚙</span> API & Keamanan</button>
-      <button data-page="admins"><span class="ico">♙</span> Manajemen Jabatan</button>
+      <button data-page="settings"><span class="ico">⚙</span><span class="lbl">API & Keamanan</span></button>
+      <button data-page="admins"><span class="ico">♙</span><span class="lbl">Manajemen Jabatan</span></button>
     </nav></div>
-    <div class="side-bottom"><button class="btn" id="logoutBtn" style="width:100%">Keluar</button></div>
+    <div class="side-bottom"><button class="btn" id="logoutBtn" style="width:100%"><span class="ico">⏻</span><span class="lbl">Keluar</span></button></div>
   </aside>
   <main class="main">
     <header class="topline">
@@ -650,18 +811,19 @@ loginForm.addEventListener('submit', async (event) => {
 
   const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
   if (error || !data.user) {
-    loginError.textContent = error ? `Login gagal: ${error.message}` : 'Login gagal. Periksa email dan password.';
+    loginError.textContent = 'Email atau password salah, atau akun tidak memiliki akses.';
     return;
   }
 
   const { data: isAdmin, error: roleError } = await supabaseClient.rpc('is_kingtherious_admin');
   if (roleError || isAdmin !== true) {
     await supabaseClient.auth.signOut();
-    loginError.textContent = roleError ? `Gagal memeriksa hak admin: ${roleError.message}` : 'Akun berhasil login, tetapi tidak memiliki hak admin.';
+    loginError.textContent = 'Email atau password salah, atau akun tidak memiliki akses.';
     return;
   }
 
-  enterAdmin();
+  if (!(await ntMfaGate())) { loginError.textContent = 'Verifikasi dua langkah dibatalkan.'; return; }
+  await enterAdmin();
   loginError.textContent = '';
 });
 
@@ -938,14 +1100,16 @@ $('addLicForm')?.addEventListener('submit', async e => {
   e.target.reset(); e.target.classList.add('hidden'); loadLicenses();
 });
 
-function enterAdmin(){
-  $('loginView').style.display = 'none';$('adminShell').style.display = 'block';
+async function enterAdmin(){
+  const { data: sd } = await supabaseClient.auth.getSession();
+  myUserId = sd?.session?.user?.id || null;
+  await applyRole();   // jabatan diperiksa lebih dulu, baru konsol dibuka
+  if (!myRole || myRole === 'moderator') return;
+  $('loginView').style.display = 'none'; $('adminShell').style.display = 'block';
   loadModLog().then(renderBoxes);
   loadLicenses();
   loadTradingStats();
   loadEaUsage();
-  supabaseClient.auth.getSession().then(({ data }) => { myUserId = data?.session?.user?.id || null; });
-  applyRole();
 }
 
 (async () => {
@@ -953,7 +1117,7 @@ function enterAdmin(){
   const { data: { session } } = await supabaseClient.auth.getSession();
   if (!session) return;
   const { data: ok } = await supabaseClient.rpc('is_kingtherious_admin');
-  if (ok === true) enterAdmin();
+  if (ok === true) { if (await ntMfaGate()) await enterAdmin(); }
   else await supabaseClient.auth.signOut();
 })();
 
@@ -968,7 +1132,7 @@ async function loadTradeEntries() {
   if (!tbody) return;
   tbody.innerHTML = '<tr><td colspan="9">Mengambil data dari Supabase...</td></tr>';
   const { data, error } = await supabaseClient.from('trade_entries').select('*').order('time', { ascending: false });
-  if (error) { tbody.innerHTML = `<tr><td colspan="9" style="color:var(--red);">Gagal memuat data: ${error.message}</td></tr>`; return; }
+  if (error) { tbody.innerHTML = `<tr><td colspan="9" style="color:var(--red);">Gagal memuat data: ${esc(error.message)}</td></tr>`; return; }
   if (!data || data.length === 0) { window._allTradeEntries = []; tbody.innerHTML = '<tr><td colspan="9">Belum ada data entry posisi.</td></tr>'; return; }
   window._allTradeEntries = data;
   renderTradeTable(data);
@@ -1529,7 +1693,7 @@ async function uploadGuide(i) {
   st.style.color = 'var(--muted)'; st.textContent = 'Mengunggah...';
   const safe = f.name.normalize('NFKD').replace(/[^\w.\-]+/g, '_');
   const path = `${name.replace(/[^\w\-]+/g, '_')}/${Date.now()}-${safe}`;
-  const up = await supabaseClient.storage.from(GUIDE_BUCKET).upload(path, f, { contentType: f.type || undefined, upsert: false });
+  const up = await supabaseClient.storage.from(GUIDE_BUCKET).upload(path, f, { contentType: f.type || ({ md: 'text/markdown', txt: 'text/plain' })[f.name.split('.').pop().toLowerCase()] || undefined, upsert: false });
   if (up.error) return fail('Gagal mengunggah: ' + up.error.message + '.' + SQL_HINT);
   const old = eaMap.get(name)?.cfg?.guide_path;
   if (await upsertEaCfg(name, { guide_path: path, guide_name: f.name, guide_updated_at: new Date().toISOString() })) {
@@ -2283,6 +2447,22 @@ document.addEventListener('click', e => {
   if (b) openMenuDialog(b.dataset.admMenus);
 });
 
+</script>
+
+<script>
+/* Sematkan sidebar (tetap lebar). Disimpan per-browser; aman bila localStorage diblokir. */
+(function () {
+  var KEY = 'nt_side_pin', b = document.getElementById('sidePin');
+  if (!b) return;
+  function set(v) {
+    document.body.classList.toggle('side-pinned', v);
+    b.setAttribute('aria-pressed', v ? 'true' : 'false');
+    try { localStorage.setItem(KEY, v ? '1' : '0'); } catch (e) {}
+  }
+  var init = false; try { init = localStorage.getItem(KEY) === '1'; } catch (e) {}
+  set(init);
+  b.addEventListener('click', function () { set(!document.body.classList.contains('side-pinned')); });
+})();
 </script>
 </body>
 </html>
