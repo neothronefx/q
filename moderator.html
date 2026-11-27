@@ -279,6 +279,15 @@ tr.cens-row td{opacity:.55}
 }
 @media(prefers-reduced-motion:reduce){.sidebar,.sidebar .lbl,.sidebar .side-head>div{transition:none!important}}
 </style>
+
+<style id="nt-pager">
+.pg-off{display:none!important}
+.pager{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;font-size:13px;color:var(--muted)}
+.pager .pg-btns{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pager button{min-width:36px;padding:7px 11px}
+.pager button:disabled{opacity:.4;cursor:not-allowed}
+.pager .pg-cur{padding:0 8px;color:var(--text);font-weight:600}
+</style>
 </head>
 <body>
 <section class="login-wrap" id="loginView">
@@ -872,7 +881,7 @@ async function loadLicenses(){
   rows = data || [];
   // form_access dibaca terpisah agar tidak bergantung pada kolom yang dikembalikan RPC admin_list_licenses
   try {
-    const { data: fa, error: fe } = await supabaseClient.from('licenses').select('id,form_access');
+    const { data: fa, error: fe } = await fetchAll(() => supabaseClient.from('licenses').select('id,form_access'));
     if (!fe && fa) {
       const fm = new Map(fa.map(x => [String(x.id), x.form_access === true]));
       rows = rows.map(r => ({ ...r, form_access: fm.has(String(r.id)) ? fm.get(String(r.id)) : undefined }));
@@ -928,9 +937,9 @@ function renderTradingStats(){
 async function loadTradingStats(){
   if(!supabaseClient) return;
   $('tradeMessage').textContent = 'Menghubungkan ke tabel trading_stats di Supabase...';
-  const {data,error} = await supabaseClient.from(TRADING_STATS_TABLE)
+  const {data,error} = await fetchAll(() => supabaseClient.from(TRADING_STATS_TABLE)
     .select('user_id,account_id,account_name,total_profit,monthly_profit,win_rate,entry_position,last_entry_pair,last_entry_profit,updated_at')
-    .order('updated_at',{ascending:false}).limit(2000);
+    .order('updated_at',{ascending:false}));
   if(error){
     $('tradeBody').innerHTML = `<tr><td colspan="9">Gagal memuat trading_stats: ${esc(error.message)}</td></tr>`;
     $('tradeMessage').textContent = 'Periksa RLS pada tabel trading_stats dan pastikan akun admin memiliki izin SELECT.';
@@ -1045,7 +1054,7 @@ async function loadTradeEntries() {
   const tbody = document.getElementById('tradeEntriesBody');
   if (!tbody) return;
   tbody.innerHTML = '<tr><td colspan="9">Mengambil data dari Supabase...</td></tr>';
-  const { data, error } = await supabaseClient.from('trade_entries').select('*').order('time', { ascending: false });
+  const { data, error } = await fetchAll(() => supabaseClient.from('trade_entries').select('*').order('time', { ascending: false }));
   if (error) { tbody.innerHTML = `<tr><td colspan="9" style="color:var(--red);">Gagal memuat data: ${esc(error.message)}</td></tr>`; return; }
   if (!data || data.length === 0) { window._allTradeEntries = []; tbody.innerHTML = '<tr><td colspan="9">Belum ada data entry posisi.</td></tr>'; return; }
   window._allTradeEntries = data;
@@ -1168,7 +1177,7 @@ async function loadVisitorLogs() {
   const tbody = $('visitorLogsBody');
   if (!tbody) return;
   tbody.innerHTML = '<tr><td colspan="11">Mengambil data riwayat pengunjung...</td></tr>';
-  const { data, error } = await supabaseClient.from('visitor_logs').select('*').order('created_at', { ascending: false }).limit(5000);
+  const { data, error } = await fetchAll(() => supabaseClient.from('visitor_logs').select('*').order('created_at', { ascending: false }));
   if (error) { tbody.innerHTML = `<tr><td colspan="11" style="color:var(--red);">Gagal memuat data: ${esc(error.message)}</td></tr>`; return; }
   visitorRaw = data || [];
   buildVisitorPeople();
@@ -1421,7 +1430,7 @@ document.querySelectorAll('[data-tab]').forEach(btn => btn.addEventListener('cli
 async function loadEaUsage() {
   if (!supabaseClient) return;
   const tbody = $('eaUsageBody');
-  const { data, error } = await supabaseClient.from('ea_usage_logs').select('*').order('created_at', { ascending: false }).limit(1000);
+  const { data, error } = await fetchAll(() => supabaseClient.from('ea_usage_logs').select('*').order('created_at', { ascending: false }));
   if (error) {
     if (tbody) tbody.innerHTML = `<tr><td colspan="8" style="color:var(--red)">Gagal memuat ea_usage_logs: ${esc(error.message)}. Pastikan file useradmin_update.sql sudah dijalankan di Supabase.</td></tr>`;
     return;
@@ -1833,11 +1842,33 @@ const roleLabel = r => (ROLES[r] ? ROLES[r].label : String(r || '-'));
 const CENS_TAG = '<span class="cens" title="Akun milik jabatan yang lebih tinggi">🔒 Dilindungi</span>';
 var myRole = null;
 
+
+// Ambil SEMUA baris (Supabase membatasi 1000 baris per permintaan) dengan memuat bertahap.
+async function fetchAll(build, step = 1000, max = 50000) {
+  let all = [], from = 0, firstKey = null;
+  for (;;) {
+    const q = build();
+    const res = (q && typeof q.range === 'function') ? await q.range(from, from + step - 1) : await q;
+    if (res.error) {
+      if (from === 0) return await build();          // range tidak didukung: pakai permintaan biasa
+      return { data: null, error: res.error };
+    }
+    if (!Array.isArray(res.data)) return res;
+    const rows = res.data;
+    if (from > 0 && rows.length && JSON.stringify(rows[0]) === firstKey) break;   // fungsi mengabaikan range
+    if (from === 0) firstKey = rows.length ? JSON.stringify(rows[0]) : null;
+    all = all.concat(rows);
+    if (rows.length < step || all.length >= max) break;
+    from += step;
+  }
+  return { data: all, error: null };
+}
+
 // Daftar akun disensor di SERVER menurut jabatan (fungsi *_safe). Owner melihat semuanya.
 async function listRpc(name) {
-  const r = await supabaseClient.rpc(name + '_safe');
+  const r = await fetchAll(() => supabaseClient.rpc(name + '_safe'));
   const missing = r.error && /could not find|does not exist|schema cache/i.test(r.error.message || '');
-  if (missing && myRole === 'owner') return supabaseClient.rpc(name);   // SQL belum dijalankan: pemilik tetap bisa bekerja
+  if (missing && myRole === 'owner') return fetchAll(() => supabaseClient.rpc(name));   // SQL belum dijalankan: pemilik tetap bisa bekerja
   if (missing) r.error.message += ' (jalankan sql/neothrone_roles_chat.sql agar daftar ini disensor menurut jabatan)';
   return r;
 }
@@ -2102,7 +2133,7 @@ const LH_LABEL = { dibuat:'Dibuat', status_diubah:'Status diubah', diubah:'Data 
 async function loadLicenseHistory() {
   const tb = $('lhBody');
   tb.innerHTML = '<tr><td colspan="7">Memuat riwayat...</td></tr>';
-  const { data, error } = await supabaseClient.from('license_history').select('*').order('created_at', { ascending: false }).limit(2000);
+  const { data, error } = await fetchAll(() => supabaseClient.from('license_history').select('*').order('created_at', { ascending: false }));
   if (error) { tb.innerHTML = `<tr><td colspan="7" style="color:var(--red)">Gagal memuat license_history: ${esc(error.message)}. Jalankan useradmin_update_v3.sql.</td></tr>`; return; }
   lhData = data || [];
   renderLicenseHistory();
@@ -2154,7 +2185,7 @@ CRUDS.bc.afterInsert = () => alert('Pesan terkirim. Member yang sedang membuka p
 // dan tampil di "Kotak Blokir/Hapus" agar tidak bercampur dengan daftar utama.
 let modLog = [], modLogError = null;
 async function loadModLog() {
-  const { data, error } = await supabaseClient.from('moderation_log').select('*').order('created_at', { ascending: false }).limit(1000);
+  const { data, error } = await fetchAll(() => supabaseClient.from('moderation_log').select('*').order('created_at', { ascending: false }));
   modLogError = error || null;
   modLog = data || [];
 }
@@ -2368,6 +2399,71 @@ document.addEventListener('click', e => {
   var init = false; try { init = localStorage.getItem(KEY) === '1'; } catch (e) {}
   set(init);
   b.addEventListener('click', function () { set(!document.body.classList.contains('side-pinned')); });
+})();
+</script>
+
+<script>
+/* Pagination 100 baris per halaman untuk tabel Statistik & License/Client. Data lengkap tetap dimuat; hanya tampilan yang dibagi. */
+(function () {
+  var PAGE = 100;
+  var IDS = ['tradeEntriesBody', 'tradeBody', 'authUsersBody', 'visitorLogsBody', 'licBody', 'eaUsageBody', 'ibBody', 'lhBody', 'boxUserBody', 'boxMt5Body'];
+  var fmt = function (n) { return Number(n).toLocaleString('id-ID'); };
+
+  function setup(id) {
+    var tb = document.getElementById(id);
+    if (!tb) return;
+    var wrap = tb.closest('.table-wrap') || tb.parentElement;
+    var bar = document.createElement('div');
+    bar.className = 'pager hidden';
+    bar.setAttribute('role', 'navigation');
+    bar.setAttribute('aria-label', 'Halaman tabel');
+    wrap.insertAdjacentElement('afterend', bar);
+    var page = 1, queued = false;
+
+    function units() {   // satu unit = baris data + baris detail turunannya (riwayat pengunjung)
+      var us = [];
+      for (var i = 0; i < tb.children.length; i++) {
+        var tr = tb.children[i];
+        if (tr.tagName !== 'TR') continue;
+        if (tr.hasAttribute('data-vd-row') && us.length) us[us.length - 1].push(tr); else us.push([tr]);
+      }
+      return us;
+    }
+    function apply() {
+      queued = false;
+      var us = units(), n = us.length, pages = Math.max(1, Math.ceil(n / PAGE));
+      if (page > pages) page = pages;
+      if (page < 1) page = 1;
+      var a = (page - 1) * PAGE, b = a + PAGE;
+      us.forEach(function (u, i) { var off = i < a || i >= b; u.forEach(function (tr) { tr.classList.toggle('pg-off', off); }); });
+      if (n <= PAGE) { bar.classList.add('hidden'); return; }
+      bar.classList.remove('hidden');
+      bar.innerHTML = '<span>Menampilkan ' + fmt(a + 1) + '–' + fmt(Math.min(b, n)) + ' dari ' + fmt(n) + ' data</span>' +
+        '<span class="pg-btns"><button type="button" class="btn" data-pg="first" aria-label="Halaman pertama"' + (page === 1 ? ' disabled' : '') + '>«</button>' +
+        '<button type="button" class="btn" data-pg="prev"' + (page === 1 ? ' disabled' : '') + '>‹ Sebelumnya</button>' +
+        '<span class="pg-cur">Halaman ' + page + ' / ' + pages + '</span>' +
+        '<button type="button" class="btn" data-pg="next"' + (page === pages ? ' disabled' : '') + '>Berikutnya ›</button>' +
+        '<button type="button" class="btn" data-pg="last" aria-label="Halaman terakhir"' + (page === pages ? ' disabled' : '') + '>»</button></span>';
+    }
+    function schedule() { if (!queued) { queued = true; requestAnimationFrame(apply); } }
+
+    bar.addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-pg]'); if (!b || b.disabled) return;
+      var pages = Math.max(1, Math.ceil(units().length / PAGE)), k = b.dataset.pg;
+      page = k === 'first' ? 1 : k === 'prev' ? page - 1 : k === 'next' ? page + 1 : pages;
+      apply();
+      wrap.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    });
+    new MutationObserver(schedule).observe(tb, { childList: true });
+    // ubah pencarian/filter pada halaman yang sama -> kembali ke halaman 1
+    var sec = tb.closest('.page') || document;
+    ['input', 'change'].forEach(function (ev) {
+      sec.addEventListener(ev, function (e) { if (e.target.matches('input,select')) page = 1; }, true);
+    });
+    schedule();
+  }
+  function init() { IDS.forEach(setup); }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
 })();
 </script>
 </body>
