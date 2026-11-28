@@ -423,6 +423,15 @@ table.pf td.pfp{font-weight:700;letter-spacing:.02em;font-family:var(--f-head)}
 }
 @media(prefers-reduced-motion:reduce){.side,.menu .lbl,.layout{transition:none!important}}
 </style>
+<meta name="robots" content="noindex,nofollow">
+<style id="nt-lock">html.nt-lock body{visibility:hidden!important}</style>
+<script>
+/* Portal terkunci sampai sesi login terverifikasi ke server. Tanpa login -> dialihkan ke index.html. */
+document.documentElement.classList.add('nt-lock');
+window.ntUnlock = function () { document.documentElement.classList.remove('nt-lock'); };
+window.ntToLogin = function () { try { location.replace('index.html'); } catch (e) { location.href = 'index.html'; } };
+window.addEventListener('pageshow', function (e) { if (e.persisted) location.reload(); });   // tombol Back setelah logout
+</script>
 </head>
 <body>
 <div class="layout" id="app">
@@ -1006,21 +1015,19 @@ setInterval(nnTick,1000);
 setInterval(loadNextNews,300000);
 
 async function init() {
-  if (db) {
-    const { data: { session }, error: sessionError } = await db.auth.getSession();
-    if (sessionError) console.error('Gagal memeriksa sesi login:', sessionError);
-    if (session) user = session.user;
-  }
+  // Tanpa Supabase atau tanpa sesi yang sah: portal tidak dibuka (gagal-tertutup).
+  if (!db) { ntToLogin(); return; }
+  try {
+    const { data: { session } } = await db.auth.getSession();
+    if (session) {
+      const { data: gu, error: ge } = await db.auth.getUser();   // validasi token ke server, bukan hanya baca cache browser
+      if (!ge && gu && gu.user) user = gu.user; else await db.auth.signOut();
+    }
+  } catch (e) { console.error('Gagal memeriksa sesi login:', e); }
 
+  if (!user) { ntToLogin(); return; }
+  ntUnlock();
   loadNextNews();
-
-  if (!user) {
-    $('hello').textContent = 'Halo, Guest';
-    $('nextStep').textContent = 'Silakan login terlebih dahulu untuk mengakses fitur penuh.';
-    $('lBody').innerHTML = '<tr><td colspan="4" class="empty">Silakan login untuk melihat lisensi akun Anda.</td></tr>';
-    $('pBody').innerHTML = '<tr><td colspan="7" class="empty">Silakan login untuk melihat statistik performa.</td></tr>';
-    return;
-  }
 
   const name = user.user_metadata?.full_name || user.email;
   $('hello').textContent = 'Halo, ' + name;
@@ -1551,6 +1558,20 @@ setInterval(cdTick,1000); cdTick();
   var init = false; try { init = localStorage.getItem(KEY) === '1'; } catch (e) {}
   set(init);
   b.addEventListener('click', function () { set(!document.body.classList.contains('side-pinned')); });
+})();
+</script>
+
+<script>
+/* Pengawas sesi portal: keluar otomatis bila sesi berakhir/dicabut. */
+(function () {
+  if (typeof db === 'undefined' || !db) return;
+  try { db.auth.onAuthStateChange(function (ev) { if (ev === 'SIGNED_OUT') ntToLogin(); }); } catch (e) {}
+  setInterval(async function () {
+    try {
+      var r = await db.auth.getUser();
+      if (r.error && /jwt|session|token|not found|invalid/i.test(r.error.message || '')) { await db.auth.signOut(); ntToLogin(); }
+    } catch (e) {}
+  }, 5 * 60 * 1000);
 })();
 </script>
 </body>

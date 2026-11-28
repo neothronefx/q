@@ -311,7 +311,7 @@ tr.cens-row td{opacity:.55}
   </div>
 </section>
 
-<section class="shell" id="adminShell">
+<section class="shell" id="adminShell" inert aria-hidden="true">
   <aside class="sidebar">
     <div class="side-head">
       <span class="brand-mark" aria-hidden="true"><svg viewBox="97 -26 482 752" role="img" aria-label="NEOTHRONE" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" d="M137,170 L243,170 L434,373 L434,262 L539,340 L539,547 L434,547 L243,345 L243,427 L137,370 Z"/><g fill="#98E81F"><path d="M482,122 V22 a8,8 0 0 1 16,0 V122 Z"/><path d="M442,112 a16,16 0 0 1 16,-16 H522 a16,16 0 0 1 16,16 V325 L442,254 Z"/></g><g fill="#E63B38"><path d="M178,590 V678 a8,8 0 0 0 16,0 V590 Z"/><path d="M138,384.5 L234,436.2 V588 a16,16 0 0 1 -16,16 H154 a16,16 0 0 1 -16,-16 Z"/></g></svg></span>
@@ -731,8 +731,11 @@ loginForm.addEventListener('submit', async (event) => {
     return;
   }
 
+  const lockMsg = ntThrottle.check();
+  if (lockMsg) { loginError.textContent = lockMsg; return; }
   const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
   if (error || !data.user) {
+    ntThrottle.fail();
     loginError.textContent = 'Email atau password salah, atau akun tidak memiliki akses.';
     return;
   }
@@ -740,10 +743,12 @@ loginForm.addEventListener('submit', async (event) => {
   const { data: isAdmin, error: roleError } = await supabaseClient.rpc('is_kingtherious_admin');
   if (roleError || isAdmin !== true) {
     await supabaseClient.auth.signOut();
+    ntThrottle.fail();
     loginError.textContent = 'Email atau password salah, atau akun tidak memiliki akses.';
     return;
   }
 
+  ntThrottle.ok();
   await enterAdmin();
   loginError.textContent = '';
 });
@@ -1028,7 +1033,7 @@ async function enterAdmin(){
   myUserId = sd?.session?.user?.id || null;
   await applyRole();   // jabatan diperiksa lebih dulu, baru konsol dibuka
   if (!myRole) return;
-  $('loginView').style.display = 'none'; $('adminShell').style.display = 'block';
+  $('loginView').style.display = 'none'; $('adminShell').removeAttribute('inert'); $('adminShell').removeAttribute('aria-hidden'); $('adminShell').style.display = 'block';
   loadModLog().then(renderBoxes);
   loadLicenses();
   loadTradingStats();
@@ -1039,6 +1044,8 @@ async function enterAdmin(){
   if (!supabaseClient) return;
   const { data: { session } } = await supabaseClient.auth.getSession();
   if (!session) return;
+  const { data: gu, error: ge } = await supabaseClient.auth.getUser();   // validasi token ke server
+  if (ge || !gu || !gu.user) { await supabaseClient.auth.signOut(); return; }
   const { data: ok } = await supabaseClient.rpc('is_kingtherious_admin');
   if (ok === true) await enterAdmin();
   else await supabaseClient.auth.signOut();
@@ -2464,6 +2471,54 @@ document.addEventListener('click', e => {
   }
   function init() { IDS.forEach(setup); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();
+})();
+</script>
+
+<script>
+/* Keamanan sesi staf: batas percobaan login, logout otomatis saat tidak aktif, pengecekan hak akses berkala. */
+(function () {
+  var KEY = 'nt_login_guard', IDLE = 30 * 60 * 1000, CHECK = 5 * 60 * 1000;
+  function read() { try { return JSON.parse(localStorage.getItem(KEY)) || { n: 0, until: 0 }; } catch (e) { return { n: 0, until: 0 }; } }
+  function write(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) {} }
+  window.ntThrottle = {
+    check: function () {
+      var g = read(), left = Math.ceil((g.until - Date.now()) / 1000);
+      return left > 0 ? 'Terlalu banyak percobaan. Coba lagi dalam ' + (left > 90 ? Math.ceil(left / 60) + ' menit' : left + ' detik') + '.' : '';
+    },
+    fail: function () {
+      var g = read(); g.n = (g.n || 0) + 1;
+      if (g.n >= 5) g.until = Date.now() + Math.min(15 * 60, 30 * Math.pow(2, g.n - 5)) * 1000;   // 30 dtk, 1, 2, 4 ... maks 15 menit
+      write(g);
+    },
+    ok: function () { write({ n: 0, until: 0 }); }
+  };
+
+  var last = Date.now();
+  ['pointerdown', 'keydown', 'scroll', 'touchstart'].forEach(function (ev) {
+    document.addEventListener(ev, function () { last = Date.now(); }, { passive: true, capture: true });
+  });
+  function open() { var s = document.getElementById('adminShell'); return !!s && s.style.display === 'block'; }
+  async function kick(msg) {
+    try { sessionStorage.setItem('nt_msg', msg); } catch (e) {}
+    try { await supabaseClient.auth.signOut(); } catch (e) {}
+    location.reload();
+  }
+  document.addEventListener('DOMContentLoaded', function () {
+    try { var m = sessionStorage.getItem('nt_msg'); if (m) { sessionStorage.removeItem('nt_msg'); var el = document.getElementById('loginError'); if (el) el.textContent = m; } } catch (e) {}
+  });
+  window.addEventListener('pageshow', function (e) { if (e.persisted) location.reload(); });   // tombol Back setelah logout
+  if (typeof supabaseClient === 'undefined' || !supabaseClient) return;
+  try { supabaseClient.auth.onAuthStateChange(function (ev) { if (ev === 'SIGNED_OUT' && open()) location.reload(); }); } catch (e) {}
+  setInterval(function () { if (open() && Date.now() - last > IDLE) kick('Sesi berakhir karena tidak ada aktivitas selama 30 menit. Silakan login lagi.'); }, 30000);
+  setInterval(async function () {
+    if (!open()) return;
+    try {
+      var r = await supabaseClient.rpc('is_kingtherious_admin');
+      if (!r.error && r.data !== true) return kick('Hak akses akun ini sudah tidak berlaku.');
+      var u = await supabaseClient.auth.getUser();
+      if (u.error && /jwt|session|token|not found|invalid/i.test(u.error.message || '')) kick('Sesi tidak valid. Silakan login lagi.');
+    } catch (e) {}
+  }, CHECK);
 })();
 </script>
 </body>
